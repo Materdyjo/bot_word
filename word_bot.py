@@ -55,6 +55,15 @@ AUTO_REZERWACJA = True
 GODZINA_OD = "00:00"
 GODZINA_DO = "23:59"
 
+# Płatność BLIK przez Telegram: po rezerwacji wyślij botowi sam 6-cyfrowy kod BLIK (albo „/blik 123456”).
+# Bot przejdzie do płatności, wpisze kod, a Ty potwierdzasz kwotę w aplikacji banku. False = płacisz sama.
+PLATNOSC_BLIK = True
+
+# Cisza nocna dla logowania: gdy sesja wygaśnie w tych godzinach, bot nie wysyła kodów QR do rana
+# (i w tym czasie nie sprawdza terminów). None = bez ciszy. Przykład: CISZA_OD = "23:00", CISZA_DO = "07:00".
+CISZA_OD = None
+CISZA_DO = None
+
 # Nie rezerwuj egzaminu, który zaczyna się za mniej niż tyle godzin.
 MIN_GODZIN_DO_EGZAMINU = 0
 
@@ -128,6 +137,13 @@ FETCH_JS = """async ({path, method, body}) => {
 
 def now():
     return datetime.now().strftime("%H:%M:%S")
+
+
+def in_quiet_hours():
+    if not CISZA_OD or not CISZA_DO:
+        return False
+    t = datetime.now().strftime("%H:%M")
+    return CISZA_OD <= t < CISZA_DO if CISZA_OD < CISZA_DO else (t >= CISZA_OD or t < CISZA_DO)
 
 
 def log(msg):
@@ -438,6 +454,12 @@ class Bot:
     async def login(self):
         """Logowanie przez mObywatel. Kod QR i kod tekstowy idą na Telegram, możesz też zeskanować z ekranu."""
         page = self.page
+        if in_quiet_hours() and not self.logged_in_url():
+            log(f"🌙 Sesja wygasła w ciszy nocnej, czekam do {CISZA_DO} (możesz zalogować się ręcznie w oknie bota)")
+            while in_quiet_hours() and not self.logged_in_url():
+                await asyncio.sleep(30)
+            if self.logged_in_url():
+                return
         await self.tg.send("🔒 <b>Trzeba się zalogować do info-kierowca.pl</b>\nZaraz wyślę kod QR.")
         codes = 0
         while True:
@@ -733,7 +755,10 @@ class Bot:
         await self.tg.send(f"✅ <b>Zarezerwowano {slot.fmt()}</b> ({took:.0f} s)\n"
                            f"⏰ Zapłać do <b>{self.held_until:%H:%M}</b> (30 min), BLIK albo przelew.\n"
                            f"Płatność: w oknie bota albo zaloguj się na telefonie → moje rezerwacje.\n"
-                           f"👉 {BASE}/reservation\n\nPo zapłacie napisz /zaplacone")
+                           f"👉 {BASE}/reservation\n\n"
+                           + ("💳 <b>Albo wyślij mi tu kod BLIK (6 cyfr)</b>, a zapłacę za Ciebie; "
+                              "kwotę potwierdzasz w aplikacji banku.\n" if PLATNOSC_BLIK else "")
+                           + "Po zapłacie napisz /zaplacone")
         return True
 
     def _visible_options(self):
@@ -870,8 +895,140 @@ class Bot:
             await self.tg.send(f"❓ Nie wiem, czy {self.held.fmt()} jest opłacone (status: {status}). "
                                f"Dla bezpieczeństwa tylko powiadamiam. Napisz /szukaj, żeby znowu rezerwować.")
 
+    # ---------- płatność BLIK (kod przychodzi z Telegrama)
+
+    def _frames(self):
+        return [self.page.main_frame] + [f for f in self.page.frames if f != self.page.main_frame]
+
+    async def _first_visible(self, selector, timeout_ms=0):
+        """Pierwszy widoczny element pasujący do selektora, w stronie albo w ramkach (bramki często używają iframe)."""
+        deadline = time.monotonic() + timeout_ms / 1000
+        while True:
+            for frame in self._frames():
+                try:
+                    loc = frame.locator(selector)
+                    for i in range(min(await loc.count(), 10)):
+                        if await loc.nth(i).is_visible():
+                            return loc.nth(i)
+                except PWError:
+                    pass
+            if time.monotonic() >= deadline:
+                return None
+            await self.page.wait_for_timeout(300)
+
+    async def _click_text(self, pattern, timeout_ms=0):
+        el = await self._first_visible(
+            f"button:text-matches('{pattern}', 'i'), a:text-matches('{pattern}', 'i'), "
+            f"[role=button]:text-matches('{pattern}', 'i'), [role=link]:text-matches('{pattern}', 'i'), "
+            f"label:text-matches('{pattern}', 'i'), mat-radio-button:text-matches('{pattern}', 'i')", timeout_ms)
+        if el is None:
+            return False
+        await el.click()
+        return True
+
+    async def _blik_input(self, timeout_ms=0):
+        return await self._first_visible(
+            "input[name*=blik i], input[id*=blik i], input[placeholder*=blik i], input[aria-label*=blik i], "
+            "input[autocomplete=one-time-code], input[maxlength='6'], input[maxlength='7']", timeout_ms)
+
+    async def pay_blik(self, code):
+        code = re.sub(r"\D", "", code)
+        started = time.monotonic()
+        log("💳 Płacę BLIKiem")
+        await self.tg.send("💳 Mam kod, przechodzę do płatności...")
+        try:
+            # 1. Z kroku „Potwierdzenie” do „Płatność” i dalej do bramki. Klikamy, dopóki nie pojawi się pole BLIK.
+            field = None
+            for _ in range(8):
+                field = await self._blik_input()
+                if field or time.monotonic() - started > 90:
+                    break
+                if await self._click_text("blik"):
+                    field = await self._blik_input(2000)
+                    if field:
+                        break
+                if await self._click_text("(zapłać|zaplac|opłać|przejdź do płatności|płatność|zapisz i przejdź dalej|dalej)"):
+                    await self.page.wait_for_timeout(1500)
+                    try:
+                        await self.page.wait_for_load_state("load", timeout=10_000)
+                    except PWError:
+                        pass
+                else:
+                    await self.page.wait_for_timeout(1500)
+            field = field or await self._blik_input(10_000)
+            if field is None:
+                raise RuntimeError("nie znalazłem pola na kod BLIK")
+            # 2. Wpisanie kodu (jedno pole albo 6 pól po jednej cyfrze).
+            if await field.get_attribute("maxlength") == "1":
+                await field.click()
+                await self.page.keyboard.type(code, delay=60)
+            else:
+                await field.fill(code)
+            for box in ("regulamin", "akceptuj"):
+                cb = await self._first_visible(f"label:text-matches('{box}', 'i') input[type=checkbox]")
+                if cb and not await cb.is_checked():
+                    await cb.check()
+            if not await self._click_text("(zapłać|płacę|zaplac|potwierdź|dalej|pay)", 5000):
+                await field.press("Enter")
+            left_service = not self.page.url.startswith(BASE)
+            await self.screenshot("blik-wyslany")
+            await self.tg.send("📲 <b>Potwierdź płatność w aplikacji banku</b> (sprawdź, że kwota to opłata za egzamin).")
+            # 3. Czekamy na powrót do serwisu albo komunikat o sukcesie.
+            deadline = time.monotonic() + 180
+            while time.monotonic() < deadline:
+                if left_service and self.page.url.startswith(BASE):
+                    break
+                if await self._first_visible("text=/płatność (została )?(zakończona|przyjęta|zrealizowana)|dziękujemy/i"):
+                    break
+                await self.page.wait_for_timeout(1000)
+        except Exception as e:
+            msg = str(e).splitlines()[0] if str(e) else type(e).__name__
+            log(f"❌ BLIK nie wyszedł: {msg}")
+            await self.screenshot("blik-blad")
+            await self._send_screenshot(f"❌ Nie udało się zapłacić BLIKiem ({msg[:150]}). "
+                                        f"Zapłać sama do {self.held_until:%H:%M}: w oknie bota albo na telefonie "
+                                        f"(info-kierowca.pl → moje rezerwacje). Możesz też wysłać nowy kod.")
+            return
+        await self._send_screenshot("🧾 Tak wygląda strona po płatności.")
+        # 4. Status z serwisu (potrzebna strona info-kierowca.pl).
+        if not self.page.url.startswith(BASE):
+            try:
+                await self.page.goto(f"{BASE}/cases", wait_until="load")
+            except PWError:
+                pass
+        await self.page.wait_for_timeout(5000)
+        try:
+            for r in await self.call("GET", RESERVATIONS) or []:
+                if (r.get("practiceExamDate") == self.held.dt.date().isoformat()
+                        and str(r.get("practiceExamTime") or "").startswith(self.held.dt.strftime("%H:%M"))
+                        and r.get("status") in PAID_STATUSES):
+                    self.mode = "oplacone"
+                    await self.tg.send(f"🎉 <b>Opłacone! Egzamin {self.held.fmt()}.</b> "
+                                       f"Teraz tylko powiadamiam o wcześniejszych terminach.")
+                    return
+        except Exception as e:
+            log(f"Nie sprawdziłem statusu po płatności: {e}")
+        await self.tg.send("ℹ️ Serwis jeszcze nie pokazuje opłaty. Sprawdzę ponownie po 30 min od rezerwacji. "
+                           "Jeśli bank potwierdził, napisz /zaplacone.")
+
+    async def _send_screenshot(self, caption):
+        try:
+            png = await self.page.screenshot()
+            await self.tg.send_photo(png, caption)
+        except PWError:
+            await self.tg.send(caption)
+
     async def handle_commands(self):
         for cmd in await self.tg.commands():
+            blik = re.fullmatch(r"(/blik\s*)?(\d{3}\s?\d{3})", cmd)
+            if blik:
+                if not PLATNOSC_BLIK:
+                    await self.tg.send("Płatność BLIK przez bota jest wyłączona (PLATNOSC_BLIK = False).")
+                elif self.mode != "platnosc":
+                    await self.tg.send("Nie mam teraz rezerwacji do opłacenia.")
+                else:
+                    await self.pay_blik(blik.group(2))
+                continue
             if cmd.startswith("/zaplacone") and self.held:
                 self.mode = "oplacone"
                 await self.tg.send(f"👍 OK. Powiadomię tylko o terminach wcześniejszych niż {self.held.fmt()}.")
@@ -963,9 +1120,9 @@ async def main():
             str(PROFILE_DIR), headless=False, viewport=None,
             args=["--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows",
                   "--disable-renderer-backgrounding"])
-        # Bezpiecznik: bot nigdy nie rozpoczyna płatności.
-        await context.route("**/payments/init/**", abort)
         if dry_run:
+            # Tryb próby: nic nie może utworzyć rezerwacji ani rozpocząć płatności.
+            await context.route("**/payments/**", abort)
             for pattern in ("**/Reservations/create*", "**/Reservations/confirm/**",
                             "**/Reservations/reschedule*", "**/Reservations/cancel*"):
                 await context.route(pattern, abort)

@@ -65,6 +65,18 @@ Brak WAF i CAPTCHA. Sesja to ciasteczka `__Secure-PUDOJT*`. Nagłówki XSRF nie 
 4. **„Rozgrzany” formularz:** trzymanie strony na kroku „Termin” z wybranym WORD. Oszczędza ok. 1–2 s na kroku 1, ale wejście w ten krok zużywa zapytanie z limitu.
 5. **Profil Zaufany + automatyczny SMS** (jak w notifierze), żeby nie skanować QR co godzinę. Wymaga Androida i trzymania hasła w sejfie systemowym.
 
+## Czy da się nie logować co godzinę?
+
+Serwer kończy sesję ok. 60–66 min po zalogowaniu, niezależnie od aktywności. Każde logowanie ma `ForceAuthn=true`, więc login.gov.pl za każdym razem wymaga pełnego uwierzytelnienia. Ruchem myszy ani odświeżaniem tego się nie obejdzie. Są trzy drogi:
+
+1. **mObywatel + kod z Telegrama** (wdrożone): co godzinę przychodzi kod, w mObywatelu „Wpisz kod”, ok. 20 s. Opcjonalnie cisza nocna (`CISZA_OD`/`CISZA_DO`).
+2. **Profil Zaufany + automatyczne SMS** (tak robi info-kierowca-notifier): login i hasło w sejfie systemowym, a kod SMS czytany z Google Messages Web (tylko Android). Logowanie jest wtedy w pełni automatyczne. **Nie wdrożyłem tego**, bo bot dostaje stały dostęp do Profilu Zaufanego, a on służy też do podpisywania pism i spraw urzędowych. Do tego automatycznie przepuszcza drugi składnik (SMS), który ma potwierdzać obecność człowieka. Jeśli ktoś zdobędzie komputer, zdobywa tożsamość. Do decyzji właścicielki konta.
+3. **Płatne usługi** trzymają sesję na swoim serwerze, ale też muszą co godzinę przelogować klienta.
+
+## Płatność BLIK przez Telegram (wdrożone, nieprzetestowane na prawdziwej bramce)
+
+Nie wiadomo publicznie, jakiego operatora płatności używa info-kierowca.pl. Dlatego bot szuka elementów ogólnie: klika przyciski w rodzaju „Przejdź do płatności”/„Zapłać”, wybiera kafelek BLIK i szuka pola na 6 cyfr (także w iframe i w wariancie 6 osobnych pól). Następnie wpisuje kod, wysyła formularz i przysyła zrzut ekranu. Kwotę zatwierdza człowiek w aplikacji banku, więc bot nie wyda pieniędzy bez tego potwierdzenia. Przy pierwszej prawdziwej płatności trzeba patrzeć na zrzuty i ewentualnie poprawić selektory.
+
 ## Ryzyka
 
 - Regulamin zakazuje automatów, a konto jest powiązane z tożsamością (mObywatel). Bot trzyma się limitów serwisu i nie używa wielu sesji ani kont do ich obchodzenia.

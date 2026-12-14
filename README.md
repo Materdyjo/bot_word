@@ -18,6 +18,8 @@ Co zmieniło się w serwisie i dlaczego bot wygląda tak, a nie inaczej: [BADANI
 - `termin_graniczny()`: do kiedy termin jest „pilny” (rezerwacja + Telegram). Domyślnie koniec przyszłego tygodnia.
 - `GODZINA_OD` / `GODZINA_DO`: dopuszczalne godziny egzaminu.
 - `AUTO_REZERWACJA = False`: tylko powiadomienia, bez rezerwowania.
+- `PLATNOSC_BLIK = True`: po rezerwacji możesz wysłać botowi na Telegramie kod BLIK, a bot sam zapłaci (szczegóły niżej).
+- `CISZA_OD` / `CISZA_DO`: np. `"23:00"` i `"07:00"`. Jeśli sesja wygaśnie w nocy, bot nie będzie wysyłał kodów QR do rana. W tym czasie nie sprawdza terminów.
 
 ## 3. Instalacja (Windows, Python 3.12+)
 
@@ -54,12 +56,19 @@ python word_bot.py
 |---|---|
 | `/status` | tryb, limit zapytań, rezerwacja |
 | `/pauza` / `/wznow` | wstrzymaj / wznów autorezerwację (powiadomienia działają dalej) |
+| `123456` albo `/blik 123456` | kod BLIK do opłacenia trzymanej rezerwacji |
 | `/zaplacone` | zapłaciłam: od teraz tylko powiadomienia o wcześniejszych terminach |
 | `/szukaj` | szukaj i rezerwuj od nowa |
 
 ### Po rezerwacji
 
-Na Telegram przyjdzie „Zarezerwowano ... zapłać do HH:MM”. Zapłać w oknie bota (krok „Płatność”) albo na telefonie po zalogowaniu (moje rezerwacje). Bot przypomina co 5 minut. Po 30 minutach sam sprawdza w serwisie, czy jest opłacone, żeby nie zarezerwować drugiego terminu.
+Na Telegram przyjdzie „Zarezerwowano ... zapłać do HH:MM”. Masz trzy możliwości:
+
+1. **BLIK przez bota:** wygeneruj kod w aplikacji banku i wyślij go botowi (same cyfry). Bot przejdzie do płatności, wybierze BLIK i wpisze kod. Potem przyjdzie powiadomienie z banku: sprawdź kwotę i zatwierdź. Kod BLIK jest ważny 2 minuty, więc wysyłaj go od razu po wygenerowaniu. Jeśli coś pójdzie nie tak, bot przyśle zrzut ekranu i możesz wysłać nowy kod albo zapłacić sama.
+2. W oknie bota (krok „Płatność”).
+3. Na telefonie po zalogowaniu (moje rezerwacje).
+
+**Płatności BLIK przez bota nikt jeszcze nie sprawdził na prawdziwej bramce.** Przy pierwszej rezerwacji miej telefon pod ręką i bądź gotowa zapłacić sama. Bot przypomina co 5 minut. Po 30 minutach sam sprawdza w serwisie, czy jest opłacone, żeby nie zarezerwować drugiego terminu.
 
 ## Pliki tworzone przez bota (zostają na Twoim komputerze, nie wysyłaj ich nikomu)
 
