@@ -77,6 +77,26 @@ Serwer kończy sesję ok. 60–66 min po zalogowaniu, niezależnie od aktywnośc
 
 Nie wiadomo publicznie, jakiego operatora płatności używa info-kierowca.pl. Dlatego bot szuka elementów ogólnie: klika przyciski w rodzaju „Przejdź do płatności”/„Zapłać”, wybiera kafelek BLIK i szuka pola na 6 cyfr (także w iframe i w wariancie 6 osobnych pól). Następnie wpisuje kod, wysyła formularz i przysyła zrzut ekranu. Kwotę zatwierdza człowiek w aplikacji banku, więc bot nie wyda pieniędzy bez tego potwierdzenia. Przy pierwszej prawdziwej płatności trzeba patrzeć na zrzuty i ewentualnie poprawić selektory.
 
+## Strategia: gdzie da się wygrać z botami konkurencji
+
+O zwolniony termin decyduje suma trzech czasów: **wykrycie + reakcja + przestoje bez sesji**.
+
+| Czas | My | Płatne usługi | Co robimy |
+|---|---|---|---|
+| Wykrycie losowego zwolnienia | średnio ok. 1,7 min (ok. 18 sprawdzeń/h) | sekundy: wiele kont klientów w tym samym WORD daje łącznie setki sprawdzeń/h | Tu nie wygramy. Częstsze pytanie skończy się 429 albo blokadą konta |
+| Wykrycie terminu wracającego po 30 min (nieopłacona rezerwacja) | **co do minuty**: wiemy, kiedy wróci | zależy od ich częstotliwości | Zrobione: zniknięcie widzimy na obu endpointach, a dodatkowe sprawdzenia trafiają w okno ok. 1–2 min |
+| Reakcja | klikanie formularza (na atrapie 2,5 s, na żywo pewnie 5–10 s) | nieznana | Następny krok: rezerwacja jednym requestem (`--analiza`, potem < 1 s) |
+| Przestoje bez sesji | czas od wygaśnięcia do zalogowania | to samo, też godzinne sesje | Zrobione: ostrzeżenie 5 min przed końcem sesji, kod QR od razu na Telegram, licznik przestojów w `/status` |
+
+Wnioski:
+
+- **Najwięcej da szybkie przelogowanie.** Każde 10 min bez sesji to 10 min, w których bot jest ślepy.
+- **Terminy wracające po 30 min to nasza nisza.** Płatne aplikacje rezerwują automatycznie dla wielu osób i część z nich nie płaci w terminie. Wtedy termin wraca do puli w przewidywalnym momencie.
+- **Przesuwanie zapytań między godzinami nic nie daje.** Limit odnawia się co godzinę, a niewykorzystane zapytania przepadają. Pomogłoby tylko rozłożenie ich wewnątrz godziny, czyli to, co już robimy przy terminach wracających po 30 min.
+- **Szersze kryteria to większa szansa.** Godziny `GODZINA_OD`/`GODZINA_DO` i dalszy `termin_graniczny()` dają więcej pasujących terminów.
+- **Poza botem:** jeśli w pobliskim WORD kolejki są wyraźnie krótsze, przeniesienie profilu PKK do innego ośrodka może dać więcej niż jakakolwiek optymalizacja. Formalności trzeba sprawdzić w starostwie albo WORD.
+- **Czego nie robimy:** odpytywania ponad limit, wielu kont ani sesji do obchodzenia limitu, szukania kolejnych endpointów z osobnymi limitami. Zysk byłby niewielki, a ryzyko blokady konta duże.
+
 ## Ryzyka
 
 - Regulamin zakazuje automatów, a konto jest powiązane z tożsamością (mObywatel). Bot trzyma się limitów serwisu i nie używa wielu sesji ani kont do ich obchodzenia.

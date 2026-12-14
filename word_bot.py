@@ -379,6 +379,12 @@ class Bot:
         self.auto = AUTO_REZERWACJA
         self.last_keepalive = 0.0
         self.checks = 0
+        self.last_seen = {}  # id -> kiedy ostatnio widzieliśmy termin (dowolnym endpointem)
+        self.vanished = set()  # terminy, dla których już zaplanowano sprawdzenia po zniknięciu
+        self.prev_nearest = None  # najbliższy termin z poprzedniego zapytania MultipleCentersExams
+        self.logged_in_at = time.time()
+        self.warned_expiry = False
+        self.downtime_s = 0.0
         self.qr_response = None
         page.on("response", self._on_response)
         page.on("request", self._on_request)
@@ -454,6 +460,7 @@ class Bot:
     async def login(self):
         """Logowanie przez mObywatel. Kod QR i kod tekstowy idą na Telegram, możesz też zeskanować z ekranu."""
         page = self.page
+        down_since = time.time()
         if in_quiet_hours() and not self.logged_in_url():
             log(f"🌙 Sesja wygasła w ciszy nocnej, czekam do {CISZA_DO} (możesz zalogować się ręcznie w oknie bota)")
             while in_quiet_hours() and not self.logged_in_url():
@@ -526,7 +533,9 @@ class Bot:
                     await asyncio.sleep(2)
                 break
         await page.wait_for_timeout(2000)
-        log("✅ Zalogowano")
+        self.downtime_s += time.time() - down_since
+        self.logged_in_at, self.warned_expiry = time.time(), False
+        log(f"✅ Zalogowano (przerwa: {int((time.time() - down_since) // 60)} min)")
         await self.tg.send("✅ Zalogowano. Serwis kończy sesję po ok. godzinie, wtedy wyślę nowy kod.")
 
     async def _take_qr(self):
@@ -638,6 +647,15 @@ class Bot:
                 and GODZINA_OD <= t <= GODZINA_DO
                 and s.dt >= datetime.now() + timedelta(hours=MIN_GODZIN_DO_EGZAMINU))
 
+    def on_vanished(self, s, t):
+        if s.id in self.vanished:
+            return
+        self.vanished.add(s.id)
+        self.history("zniknal", s)
+        if self.fits(s) and self.mode != "oplacone":
+            log(f"👻 Zniknął {s.fmt()} (ktoś zarezerwował). Może wrócić za 30 min, jeśli nie zapłaci.")
+            self.plan_checks(self.last_seen.get(s.id, self.snapshot_at), t)
+
     def plan_checks(self, last_seen, lost_at):
         """Cudza nieopłacona rezerwacja wraca do puli po 30 min. Sprawdzamy w oknie, w którym może wrócić."""
         lo = (last_seen or lost_at) + HOLD_MINUTES * 60
@@ -670,16 +688,23 @@ class Bot:
         horizon = datetime.now() + timedelta(days=MONITOR_DAYS)
         slots = [s for s in slots if s.dt <= horizon]
 
+        min_dt = datetime.combine(date.today() + timedelta(days=self.start_offset_days), datetime.min.time())
+        current_ids = {s.id for s in slots}
         if ep == ONE_CENTER:
-            current = {s.id: s for s in slots}
-            min_dt = datetime.combine(date.today() + timedelta(days=self.start_offset_days), datetime.min.time())
             for sid, s in self.snapshot.items():
-                if sid not in current and s.dt >= min_dt:
-                    self.history("zniknal", s)
-                    if self.fits(s) and self.mode != "oplacone":
-                        log(f"👻 Zniknął {s.fmt()} (ktoś zarezerwował). Może wrócić za 30 min, jeśli nie zapłaci.")
-                        self.plan_checks(self.snapshot_at, t)
-            self.snapshot, self.snapshot_at = current, t
+                if sid not in current_ids and s.dt >= min_dt:
+                    self.on_vanished(s, t)
+            self.snapshot, self.snapshot_at = {s.id: s for s in slots}, t
+        else:
+            # Najbliższy termin zniknął, a nowy najbliższy jest późniejszy (albo brak): ktoś go zajął.
+            # To zawęża okno, w którym jego nieopłacona rezerwacja wygaśnie.
+            prev = self.prev_nearest
+            if prev and prev.id not in current_ids and prev.dt >= min_dt and all(s.dt >= prev.dt for s in slots):
+                self.on_vanished(prev, t)
+            self.prev_nearest = min(slots, key=lambda s: s.dt) if slots else None
+        for s in slots:
+            self.last_seen[s.id] = t
+            self.vanished.discard(s.id)
 
         new = [s for s in slots if s.id not in self.seen]
         for s in new:
@@ -744,7 +769,8 @@ class Bot:
                 await self.tg.send(f"❌ Nie udało się zarezerwować {slot.fmt()}: {msg[:200]}\n"
                                    f"Sprawdź sam: {BASE}/reservation")
                 if self.fits(slot):
-                    self.plan_checks(self.snapshot_at if slot.id in self.snapshot else None, time.time())
+                    self.vanished.add(slot.id)
+                    self.plan_checks(self.last_seen.get(slot.id), time.time())
             return False
         took = time.monotonic() - started
         self.mode, self.held = "platnosc", slot
@@ -1047,7 +1073,9 @@ class Bot:
                 await self.tg.send(f"ℹ️ Tryb: {self.mode}{' (pauza)' if self.paused else ''}, sprawdzeń: {self.checks}\n"
                                    f"Pilne do: {termin_graniczny():%d.%m}, limit: pełny {b[ONE_CENTER].left()}, "
                                    f"najbliższe {b[MULTI_CENTER].left()}{held}\n"
-                                   f"Komendy: /status /pauza /wznow /zaplacone /szukaj")
+                                   f"Komendy: /status /pauza /wznow /zaplacone /szukaj\n"
+                                   f"Sesja trwa: {int((time.time() - self.logged_in_at) // 60)} min, "
+                                   f"łączny czas bez sesji: {int(self.downtime_s // 60)} min")
 
     # ---------- pętla
 
@@ -1067,6 +1095,10 @@ class Bot:
                 if not self.logged_in_url():
                     await self.ensure_logged_in("strona wylogowana")
                 await self.payment_watch()
+                if not self.warned_expiry and time.time() - self.logged_in_at > 55 * 60:
+                    # Serwer kończy sesję po ok. 60 min: uprzedzamy, żeby przerwa bez sesji była jak najkrótsza.
+                    self.warned_expiry = True
+                    await self.tg.send("⏳ Za ok. 5 min serwis zakończy sesję. Miej mObywatel pod ręką, zaraz wyślę kod.")
                 t = time.time()
                 due = [p for p in self.planned if p <= t]
                 if due:
@@ -1088,6 +1120,25 @@ class Bot:
             await self.keep_alive()
             await asyncio.sleep(3)
 
+    async def analyze_frontend(self):
+        """Szuka w publicznym kodzie strony, jak frontend tworzy rezerwację (do bezpośredniego requestu)."""
+        await self.ensure_logged_in()
+        await self.page.goto(f"{BASE}/reservation", wait_until="load")
+        srcs = await self.page.evaluate("() => [...document.scripts].map(s => s.src).filter(Boolean)")
+        out = []
+        for src in srcs:
+            if not src.startswith(BASE):
+                continue
+            text = await self.page.evaluate("async (u) => (await fetch(u)).text()", src)
+            for needle in ("Reservations/create", "Reservations/confirm", "Reservations/reschedule", "payments/",
+                           "practiceId", "PlaceReserved"):
+                for m in list(re.finditer(re.escape(needle), text))[:6]:
+                    out.append(f"===== {src.rsplit('/', 1)[-1]} :: {needle} @ {m.start()}\n"
+                               f"{text[max(0, m.start() - 1500): m.start() + 1500]}\n")
+        path = DATA_DIR / "analiza_frontendu.txt"
+        path.write_text("\n".join(out) or "Nic nie znaleziono.", encoding="utf-8")
+        log(f"🔍 Zapisano {len(out)} fragmentów kodu do {path}. Ten plik nie zawiera Twoich danych, możesz go przesłać.")
+
     async def run_dry(self):
         """Próba formularza na najpóźniejszym dostępnym terminie; tworzenie rezerwacji jest zablokowane."""
         await self.setup()
@@ -1105,7 +1156,7 @@ async def abort(route):
 
 
 async def main():
-    dry_run = "--proba" in sys.argv
+    dry_run = "--proba" in sys.argv or "--analiza" in sys.argv
     print("=" * 50)
     print("🚗 WORD Bot v2: egzamin praktyczny" + (" [PRÓBA, bez rezerwacji]" if dry_run else ""))
     print("=" * 50)
@@ -1129,7 +1180,10 @@ async def main():
         page = context.pages[0] if context.pages else await context.new_page()
         await page.goto(f"{BASE}/reservation", wait_until="load")
         bot = Bot(page, tg, dry_run=dry_run)
-        if dry_run:
+        if "--analiza" in sys.argv:
+            await bot.analyze_frontend()
+            await context.close()
+        elif dry_run:
             await bot.run_dry()
             await context.close()
         else:

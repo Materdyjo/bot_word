@@ -39,6 +39,14 @@ python word_bot.py --proba
 
 Bot loguje się, przechodzi formularz rezerwacji do podsumowania na najpóźniejszym dostępnym terminie i się zatrzymuje. Tworzenie rezerwacji jest zablokowane, więc nic nie zostanie zarezerwowane. Jeśli coś nie zadziała, zrzut ekranu będzie w folderze `zrzuty/`.
 
+### Analiza kodu strony (jednorazowo, przyspieszy rezerwację)
+
+```bash
+python word_bot.py --analiza
+```
+
+Po zalogowaniu bot zapisze do `analiza_frontendu.txt` fragmenty publicznego kodu strony, które tworzą rezerwację. Plik nie zawiera danych osobowych. Prześlij go, a dopiszemy rezerwację jednym requestem zamiast klikania formularza.
+
 ## 5. Uruchomienie
 
 ```bash
